@@ -32,7 +32,11 @@ jobs:
       - run: npm run typecheck
         working-directory: worker
 
+      # wrangler がデプロイ先 URL をログに出す。public リポジトリの Actions ログは
+      # 誰でも読めるので、secret として参照して伏字にさせる
       - uses: cloudflare/wrangler-action@v3
+        env:
+          WORKER_URL: ${{ secrets.WORKER_URL }}
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}

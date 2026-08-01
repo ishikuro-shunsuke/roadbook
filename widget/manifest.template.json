@@ -11,7 +11,7 @@
   "ui": "src/ui.html",
   "networkAccess": {
     "allowedDomains": [
-      "https://roadbook.ishikuro-shunsuke.workers.dev"
+      "__WORKER_URL__"
     ],
     "reasoning": "Notion と同期するための自前プロキシ (Cloudflare Worker) にのみ接続します"
   }

@@ -36,9 +36,12 @@ jobs:
         working-directory: .
         run: diff shared/types.ts worker/src/types.ts && diff shared/types.ts widget/src/types.ts
 
+      # ビルドが通ることの確認だけなので、実 URL は使わない
       - name: widget をビルド
         if: matrix.package == 'widget'
         run: npm run build
+        env:
+          WORKER_URL: https://example.invalid
 
       - name: worker をビルド（デプロイはしない）
         if: matrix.package == 'worker'

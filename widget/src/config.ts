@@ -11,8 +11,9 @@ const CONFIG_KEY = "roadbook.config";
 const SCHEMA_KEY = "roadbook.schema";
 const API_KEY_KEY = "roadbook.apiKey";
 
-/** manifest.json の networkAccess.allowedDomains と一致させること */
-export const WORKER_URL = "https://roadbook.ishikuro-shunsuke.workers.dev";
+/** build.mjs が manifest.json の allowedDomains から注入する */
+declare const __WORKER_URL__: string;
+export const WORKER_URL = __WORKER_URL__;
 
 export interface BoardConfig {
   databaseId: string;
