@@ -5,12 +5,12 @@ import {
   createDependencyConnector,
   existingConnectorKeys,
   findCardNodes,
-  nextFreeSpot,
+  freeSpotNear,
   readCard,
   scanDependencies,
   writeCard,
 } from "./canvas";
-import { isConfigured, readConfig, readSecret, writeSchema } from "./config";
+import { isConfigured, readApiKey, readConfig, writeSchema } from "./config";
 import type { SyncOp, Task } from "./types";
 
 export interface SyncResult {
@@ -60,12 +60,12 @@ function remoteEditedAt(task: Task | undefined): number {
 export async function syncBoard(sourceNodeId: string): Promise<SyncResult> {
   const config = readConfig();
   if (!isConfigured(config)) {
-    throw new Error("Worker URL と Notion database ID が未設定です。「設定」から入力してください");
+    throw new Error("Notion database ID が未設定です。「設定」から入力してください");
   }
-  const secret = await readSecret();
+  const apiKey = await readApiKey();
 
   /* ---------- phase 1: 現在の Notion 状態を取得 ---------- */
-  const pulled = await postSync(config, secret, []);
+  const pulled = await postSync(config, apiKey, []);
   writeSchema(pulled.schema);
 
   const remoteByPageId = new Map<string, Task>();
@@ -100,6 +100,7 @@ export async function syncBoard(sourceNodeId: string): Promise<SyncResult> {
         title: card.title,
         status: card.status,
         project: card.project,
+        dueDate: card.dueDate,
         blockedBy: localBlocked,
       });
       resolvedByNode.set(node.id, card);
@@ -118,6 +119,7 @@ export async function syncBoard(sourceNodeId: string): Promise<SyncResult> {
     const title = resolve(card.syncedTitle ?? "", card.title, remote.title, lAt, rAt);
     const status = resolve(card.syncedStatus, card.status, remote.status, lAt, rAt);
     const project = resolve(card.syncedProject, card.project, remote.project, lAt, rAt);
+    const dueDate = resolve(card.syncedDueDate, card.dueDate, remote.dueDate, lAt, rAt);
     const blockedBy = resolve(
       card.syncedBlockedBy,
       localBlocked,
@@ -132,14 +134,15 @@ export async function syncBoard(sourceNodeId: string): Promise<SyncResult> {
     if (title !== remote.title) { patch.title = title; dirty = true; }
     if (status !== remote.status) { patch.status = status; dirty = true; }
     if (project !== remote.project) { patch.project = project; dirty = true; }
+    if (dueDate !== remote.dueDate) { patch.dueDate = dueDate; dirty = true; }
     if (!sameSet(blockedBy, remote.blockedBy)) { patch.blockedBy = blockedBy; dirty = true; }
     if (dirty) ops.push(patch);
 
-    resolvedByNode.set(node.id, { ...card, title, status, project });
+    resolvedByNode.set(node.id, { ...card, title, status, project, dueDate });
   }
 
   /* ---------- phase 2: 変更を push して最新状態を受け取る ---------- */
-  const pushed = ops.length > 0 ? await postSync(config, secret, ops) : pulled;
+  const pushed = ops.length > 0 ? await postSync(config, apiKey, ops) : pulled;
   writeSchema(pushed.schema);
 
   const finalByPageId = new Map<string, Task>();
@@ -164,9 +167,11 @@ export async function syncBoard(sourceNodeId: string): Promise<SyncResult> {
       title: task.title,
       status: task.status,
       project: task.project,
+      dueDate: task.dueDate,
       syncedTitle: task.title,
       syncedStatus: task.status,
       syncedProject: task.project,
+      syncedDueDate: task.dueDate,
       syncedBlockedBy: task.blockedBy,
       lastEditedTime: task.lastEditedTime,
       localEditedAt: 0,
@@ -187,7 +192,10 @@ export async function syncBoard(sourceNodeId: string): Promise<SyncResult> {
     for (const task of pushed.tasks) {
       if (pageIdOnCanvas.has(task.pageId)) continue;
 
-      const spot = nextFreeSpot(placed, origin);
+      const spot = freeSpotNear(placed, origin, {
+        width: source.width,
+        height: source.height,
+      });
       const clone = source.cloneWidget({
         card: {
           ...DEFAULT_CARD,
@@ -195,9 +203,11 @@ export async function syncBoard(sourceNodeId: string): Promise<SyncResult> {
           title: task.title,
           status: task.status,
           project: task.project,
+          dueDate: task.dueDate,
           syncedTitle: task.title,
           syncedStatus: task.status,
           syncedProject: task.project,
+          syncedDueDate: task.dueDate,
           syncedBlockedBy: task.blockedBy,
           lastEditedTime: task.lastEditedTime,
           lastSyncedAt: now,

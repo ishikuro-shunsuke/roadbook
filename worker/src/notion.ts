@@ -84,11 +84,13 @@ export interface PropertyNameHints {
   status?: string;
   project?: string;
   blockedBy?: string;
+  dueDate?: string;
 }
 
 const STATUS_PATTERN = /^(status|ステータス|状態|進捗)$/i;
 const PROJECT_PATTERN = /^(project|プロジェクト|案件)$/i;
 const BLOCKED_PATTERN = /^(blocked ?by|依存|依存元|blocker|前提)$/i;
+const DUE_PATTERN = /^(due|due ?date|deadline|期限|期日|締切|締め切り|納期)$/i;
 
 function findProp(
   properties: Record<string, any>,
@@ -117,13 +119,16 @@ function findProp(
   return byType.length === 1 ? byType[0] : null;
 }
 
+/** ドロップダウンに出す分だけ取る。全件は取らないので truncated を返す */
 async function fetchRelationTitles(
   notion: Notion,
   dataSourceId: string,
   titleProp: string
-): Promise<PropertyOption[]> {
+): Promise<{ options: PropertyOption[]; truncated: boolean }> {
   const options: PropertyOption[] = [];
   let cursor: string | undefined;
+  let truncated = false;
+
   // 選択肢として出すだけなので 200 件で打ち切る
   for (let i = 0; i < 2; i++) {
     const res: any = await notion.request(`/data_sources/${dataSourceId}/query`, {
@@ -135,8 +140,10 @@ async function fetchRelationTitles(
     }
     if (!res.has_more) break;
     cursor = res.next_cursor;
+    if (i === 1) truncated = true;
   }
-  return options;
+
+  return { options, truncated };
 }
 
 export async function loadSchema(
@@ -171,6 +178,7 @@ export async function loadSchema(
   const blockedProp = findProp(properties, hints.blockedBy, BLOCKED_PATTERN, (p) =>
     p.type === "relation" && p.relation?.data_source_id === first.id
   );
+  const dueProp = findProp(properties, hints.dueDate, DUE_PATTERN, (p) => p.type === "date");
 
   const statusType = statusProp ? (properties[statusProp].type as "status" | "select") : null;
   const projectType = projectProp ? (properties[projectProp].type as "select" | "relation") : null;
@@ -185,6 +193,7 @@ export async function loadSchema(
   }
 
   let projectOptions: PropertyOption[] = [];
+  let projectRelation: BoardSchema["projectRelation"];
   if (projectProp && projectType === "select") {
     projectOptions = (properties[projectProp].select?.options ?? []).map((o: any) => ({
       id: o.id,
@@ -198,17 +207,32 @@ export async function loadSchema(
       const relTitle = Object.keys(relDs.properties ?? {}).find(
         (k) => relDs.properties[k].type === "title"
       );
-      if (relTitle) projectOptions = await fetchRelationTitles(notion, relDsId, relTitle);
+      if (relTitle) {
+        const fetched = await fetchRelationTitles(notion, relDsId, relTitle);
+        projectOptions = fetched.options;
+        projectRelation = {
+          dataSourceId: relDsId,
+          titleProp: relTitle,
+          truncated: fetched.truncated,
+        };
+      }
     }
   }
 
   return {
     databaseId,
     dataSourceId: first.id,
-    props: { title: titleProp, status: statusProp, project: projectProp, blockedBy: blockedProp },
+    props: {
+      title: titleProp,
+      status: statusProp,
+      project: projectProp,
+      blockedBy: blockedProp,
+      dueDate: dueProp,
+    },
     types: { status: statusType, project: projectType },
     statusOptions,
     projectOptions,
+    ...(projectRelation ? { projectRelation } : {}),
   };
 }
 
@@ -225,7 +249,7 @@ function plainText(prop: any): string {
 
 export function toTask(page: any, schema: BoardSchema): Task {
   const props = page.properties ?? {};
-  const { title, status, project, blockedBy } = schema.props;
+  const { title, status, project, blockedBy, dueDate } = schema.props;
 
   let projectName: string | null = null;
   let projectId: string | null = null;
@@ -250,6 +274,7 @@ export function toTask(page: any, schema: BoardSchema): Task {
       blockedBy && props[blockedBy]
         ? (props[blockedBy].relation ?? []).map((r: any) => r.id)
         : [],
+    dueDate: dueDate && props[dueDate] ? props[dueDate].date?.start ?? null : null,
     lastEditedTime: page.last_edited_time,
     url: page.url,
   };
@@ -262,38 +287,132 @@ export interface TaskPatch {
   status?: string | null;
   project?: string | null;
   blockedBy?: string[];
+  dueDate?: string | null;
 }
 
-export function buildProperties(schema: BoardSchema, patch: TaskPatch): Record<string, any> {
-  const out: Record<string, any> = {};
+/** Notion の date は ISO 8601。日付のみと日時のどちらも受ける */
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}(T[\d:.]+(Z|[+-]\d{2}:\d{2})?)?$/;
 
-  if (patch.title !== undefined) {
-    out[schema.props.title] = { title: [{ type: "text", text: { content: patch.title } }] };
-  }
+/** 完全一致を優先し、無ければ前後空白と大文字小文字を無視して照合する */
+function findOptionByName(options: PropertyOption[], name: string): PropertyOption | null {
+  const exact = options.find((o) => o.name === name);
+  if (exact) return exact;
 
-  if (patch.status !== undefined && schema.props.status && schema.types.status) {
-    out[schema.props.status] =
-      patch.status === null
-        ? { [schema.types.status]: null }
-        : { [schema.types.status]: { name: patch.status } };
-  }
+  const norm = (s: string) => s.trim().toLowerCase();
+  return options.find((o) => norm(o.name) === norm(name)) ?? null;
+}
 
-  if (patch.project !== undefined && schema.props.project) {
-    if (schema.types.project === "select") {
-      out[schema.props.project] = patch.project === null ? { select: null } : { select: { name: patch.project } };
-    } else if (schema.types.project === "relation") {
-      const match = patch.project
-        ? schema.projectOptions.find((o) => o.name === patch.project)
-        : null;
-      out[schema.props.project] = { relation: match ? [{ id: match.id }] : [] };
+/**
+ * patch を Notion の properties に変換する。
+ *
+ * 選択肢は必ず「そのリクエストで読み直したスキーマ」と照合してから送る。
+ * 照合せずに名前をそのまま送ると、
+ *   - select: Notion が typo をそのまま新しい選択肢として作ってしまう
+ *   - relation: 見つからないと空配列になり、既存の紐付けが黙って消える
+ * という壊れ方をするため。見つからない場合は例外にして、その op だけ失敗させる。
+ */
+export class PropertyBuilder {
+  /** 名前 → pageId。1 リクエスト中の問い合わせを使い回す */
+  private relationCache = new Map<string, string | null>();
+
+  constructor(private notion: Notion, private schema: BoardSchema) {}
+
+  async build(patch: TaskPatch): Promise<Record<string, any>> {
+    const { props, types } = this.schema;
+    const out: Record<string, any> = {};
+
+    if (patch.title !== undefined) {
+      out[props.title] = { title: [{ type: "text", text: { content: patch.title } }] };
     }
+
+    if (patch.status !== undefined && props.status && types.status) {
+      if (patch.status === null) {
+        out[props.status] = { [types.status]: null };
+      } else {
+        const opt = findOptionByName(this.schema.statusOptions, patch.status);
+        if (!opt) {
+          throw new Error(
+            `ステータス "${patch.status}" は Notion の選択肢にありません（${describeOptions(this.schema.statusOptions)}）`
+          );
+        }
+        // 検証済みなのでスキーマ側の正規の表記を送る。
+        // id での更新は status では公式に明記されていないため名前を使う。
+        out[props.status] = { [types.status]: { name: opt.name } };
+      }
+    }
+
+    if (patch.project !== undefined && props.project) {
+      if (types.project === "select") {
+        if (patch.project === null) {
+          out[props.project] = { select: null };
+        } else {
+          const opt = findOptionByName(this.schema.projectOptions, patch.project);
+          if (!opt) {
+            throw new Error(
+              `プロジェクト "${patch.project}" は Notion の選択肢にありません（${describeOptions(this.schema.projectOptions)}）`
+            );
+          }
+          out[props.project] = { select: { name: opt.name } };
+        }
+      } else if (types.project === "relation") {
+        if (patch.project === null) {
+          out[props.project] = { relation: [] };
+        } else {
+          const id = await this.resolveProjectRelationId(patch.project);
+          if (!id) {
+            throw new Error(`プロジェクト "${patch.project}" が参照先の DB に見つかりません`);
+          }
+          out[props.project] = { relation: [{ id }] };
+        }
+      }
+    }
+
+    if (patch.blockedBy !== undefined && props.blockedBy) {
+      out[props.blockedBy] = { relation: patch.blockedBy.map((id) => ({ id })) };
+    }
+
+    if (patch.dueDate !== undefined && props.dueDate) {
+      if (patch.dueDate === null) {
+        out[props.dueDate] = { date: null };
+      } else if (!ISO_DATE.test(patch.dueDate)) {
+        throw new Error(`期限 "${patch.dueDate}" は日付として解釈できません（YYYY-MM-DD で指定してください）`);
+      } else {
+        out[props.dueDate] = { date: { start: patch.dueDate } };
+      }
+    }
+
+    return out;
   }
 
-  if (patch.blockedBy !== undefined && schema.props.blockedBy) {
-    out[schema.props.blockedBy] = { relation: patch.blockedBy.map((id) => ({ id })) };
-  }
+  /** relation の project を名前から pageId に解決する */
+  private async resolveProjectRelationId(name: string): Promise<string | null> {
+    const cached = this.relationCache.get(name);
+    if (cached !== undefined) return cached;
 
-  return out;
+    let id = findOptionByName(this.schema.projectOptions, name)?.id ?? null;
+
+    // 200 件で打ち切られている場合だけ、参照先を名前で引き直す（1 subrequest）
+    if (!id && this.schema.projectRelation?.truncated) {
+      const { dataSourceId, titleProp } = this.schema.projectRelation;
+      const res: any = await this.notion.request(`/data_sources/${dataSourceId}/query`, {
+        method: "POST",
+        body: JSON.stringify({
+          filter: { property: titleProp, rich_text: { equals: name } },
+          page_size: 1,
+        }),
+      });
+      id = res.results?.[0]?.id ?? null;
+    }
+
+    this.relationCache.set(name, id);
+    return id;
+  }
+}
+
+function describeOptions(options: PropertyOption[]): string {
+  if (options.length === 0) return "選択肢が取得できていません";
+  const head = options.slice(0, 5).map((o) => o.name).join(" / ");
+  return options.length > 5 ? `候補: ${head} ...` : `候補: ${head}`;
 }
 
 export async function queryAllTasks(notion: Notion, schema: BoardSchema): Promise<Task[]> {

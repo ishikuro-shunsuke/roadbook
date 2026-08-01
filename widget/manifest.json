@@ -1,5 +1,5 @@
 {
-  "name": "Notion Kanban Card",
+  "name": "Roadbook",
   "id": "1500000000000000001",
   "api": "1.0.0",
   "widgetApi": "1.0.0",
@@ -11,7 +11,7 @@
   "ui": "src/ui.html",
   "networkAccess": {
     "allowedDomains": [
-      "https://figjam-notion-kanban.YOUR-SUBDOMAIN.workers.dev"
+      "https://roadbook.ishikuro-shunsuke.workers.dev"
     ],
     "reasoning": "Notion と同期するための自前プロキシ (Cloudflare Worker) にのみ接続します"
   }

@@ -1,10 +1,15 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "figjam-notion-kanban",
+  "name": "roadbook",
   "main": "src/index.ts",
   "compatibility_date": "2026-01-15",
-  "observability": { "enabled": true }
-  // NOTION_TOKEN と WIDGET_SECRET は secret として登録する:
-  //   npx wrangler secret put NOTION_TOKEN
-  //   npx wrangler secret put WIDGET_SECRET
+  "observability": { "enabled": true },
+  // ユーザー登録簿。key = sha256(widget secret), value = { notionApiKey, ... }
+  // 登録は npm run user:add -- --label <名前> --notion-key <ntn_...>
+  "kv_namespaces": [
+    {
+      "binding": "USERS",
+      "id": "422ac9f4aeb04496b1a0fa3e75455379"
+    }
+  ]
 }

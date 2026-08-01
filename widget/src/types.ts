@@ -15,6 +15,8 @@ export interface Task {
   projectId: string | null;
   /** 自己リレーション "Blocked by" の参照先 pageId 一覧 */
   blockedBy: string[];
+  /** date プロパティの開始日。Notion が返す文字列のまま（日付のみなら YYYY-MM-DD） */
+  dueDate: string | null;
   /** Notion の last_edited_time (ISO8601)。※分単位に丸められることがある */
   lastEditedTime: string;
   url: string;
@@ -36,6 +38,7 @@ export interface BoardSchema {
     status: string | null;
     project: string | null;
     blockedBy: string | null;
+    dueDate: string | null;
   };
   /** プロパティの Notion 上の型 */
   types: {
@@ -44,6 +47,17 @@ export interface BoardSchema {
   };
   statusOptions: PropertyOption[];
   projectOptions: PropertyOption[];
+  /**
+   * project が relation の場合の参照先情報。
+   * projectOptions は先頭 200 件で打ち切るため、そこに無い名前を書き込むときは
+   * ここの data source を名前で引き直して pageId を解決する。
+   */
+  projectRelation?: {
+    dataSourceId: string;
+    titleProp: string;
+    /** projectOptions が打ち切られている（＝全件ではない）か */
+    truncated: boolean;
+  };
 }
 
 /* ---------- 同期リクエスト ---------- */
@@ -57,6 +71,7 @@ export type SyncOp =
       status?: string | null;
       project?: string | null;
       blockedBy?: string[];
+      dueDate?: string | null;
     }
   | {
       op: "update";
@@ -65,6 +80,7 @@ export type SyncOp =
       status?: string | null;
       project?: string | null;
       blockedBy?: string[];
+      dueDate?: string | null;
     }
   | { op: "delete"; pageId: string };
 
