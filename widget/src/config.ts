@@ -33,11 +33,8 @@ export const EMPTY_CONFIG: BoardConfig = {
 
 /**
  * 保存済みの値を今の BoardConfig の形に揃える。
- *
- * 単純な spread ではなく既知のキーだけを組み立て直しているのは、
- * 旧バージョンが書いた未知のキー（かつての workerUrl など）を落とすため。
- * 残したままだと「pluginData と synced state を突き合わせて差分があれば setState」
- * という effect が永久に一致せず、無限ループになる。
+ * 既知のキーだけを組み立て直すことで、以前の版が書いた余分なキーを落とす
+ * （残ると pluginData と synced state の突き合わせが永久に一致しない）。
  */
 export function normalizeConfig(raw: Partial<BoardConfig> | null | undefined): BoardConfig {
   const c = { ...EMPTY_CONFIG, ...(raw ?? {}) };

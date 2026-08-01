@@ -49,11 +49,7 @@ export function findCardNodes(): WidgetNode[] {
     .filter((n): n is WidgetNode => n.widgetId === figma.widgetId);
 }
 
-/**
- * 保存済みのカード状態を今の CardSnapshot の形に揃える。
- * 古いバージョンで保存されたカードには新しいフィールドが無いため、
- * そのまま使うと undefined が UI やプロパティメニューに流れて壊れる。
- */
+/** 保存済みのカード状態を今の CardSnapshot の形に揃える */
 export function normalizeCard(raw: Partial<CardSnapshot> | null | undefined): CardSnapshot {
   const c = { ...DEFAULT_CARD, ...(raw ?? {}) };
   return {
@@ -153,9 +149,8 @@ export function cursorPoint(): { x: number; y: number } {
 const GAP = 16;
 
 /**
- * origin を左上とする位置に置きたいが、既存カードと重なるならその分だけ右・下へずらす。
- * 絶対座標のグリッドに丸めると置かれる場所が読めなくなるので、
- * origin からの相対でしか動かさない。
+ * origin を左上とする位置を返す。既存カードと重なる場合だけ右・下へずらす。
+ * 位置が予測できるよう、移動は origin からの相対に限る。
  */
 export function freeSpotNear(
   existing: readonly WidgetNode[],

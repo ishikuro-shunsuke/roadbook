@@ -305,11 +305,9 @@ function findOptionByName(options: PropertyOption[], name: string): PropertyOpti
 /**
  * patch を Notion の properties に変換する。
  *
- * 選択肢は必ず「そのリクエストで読み直したスキーマ」と照合してから送る。
- * 照合せずに名前をそのまま送ると、
- *   - select: Notion が typo をそのまま新しい選択肢として作ってしまう
- *   - relation: 見つからないと空配列になり、既存の紐付けが黙って消える
- * という壊れ方をするため。見つからない場合は例外にして、その op だけ失敗させる。
+ * 選択肢は必ずスキーマと照合してから送る。未検証の名前をそのまま渡すと、
+ * select は Notion 側に新しい選択肢が作られ、relation は空配列として
+ * 既存の紐付けを消してしまう。照合できなければ例外にしてその op だけ失敗させる。
  */
 export class PropertyBuilder {
   /** 名前 → pageId。1 リクエスト中の問い合わせを使い回す */

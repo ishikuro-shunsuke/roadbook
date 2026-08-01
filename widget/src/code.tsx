@@ -149,9 +149,8 @@ function projectOptionsFromSchema(schema: BoardSchema | null): PropertyOption[] 
 
 /**
  * ドロップダウンの選択肢。
- * いま入っている値がスキーマの選択肢に無い場合（Notion 側で選択肢がリネーム／削除された、
- * スキーマがまだ取れていない等）も候補に混ぜる。混ぜないと Figma が
- * "selectedOption is not included in options" を出し、値も表示されなくなる。
+ * selectedOption が options に無いと Figma が値を表示できないため、
+ * スキーマに無い現在値（リネーム済み・削除済みなど）も候補に混ぜる。
  */
 function dropdownOptions(options: PropertyOption[], current: string | null) {
   const items = [
@@ -214,9 +213,8 @@ function taskToCard(task: Task): CardSnapshot {
 }
 
 /**
- * Notion の既存レコードを選んで、カードとしてボードに置く。
- * 呼び出し元のカードは上書きせず、「カードを追加」と同じように新しいカードを生やす。
- * 選んでも閉じないので、続けて何枚でも読み込める。
+ * Notion の既存レコードを選んで、新しいカードとしてボードに置く。
+ * 呼び出し元のカードは上書きしない。選んでも閉じないので続けて配置できる。
  */
 function openTaskPicker(widgetId: string): Promise<void> {
   return new Promise<void>((resolve) => {
@@ -271,7 +269,7 @@ function openTaskPicker(widgetId: string): Promise<void> {
         const task = (await fetched).find((t) => t.pageId === msg.pageId);
         if (!source || !task || placed.has(task.pageId)) return;
 
-        // モーダルを開いている間はカーソルがキャンバス外なので、実際にはビューポート中央に出る
+        // モーダル表示中はカーソルがキャンバス外なので、実際にはビューポート中央になる
         const size = { width: source.width, height: source.height };
         const cursor = cursorPoint();
         const spot = freeSpotNear(
@@ -305,15 +303,12 @@ function NotionCard() {
   const [schema, setSchema] = useSyncedState<BoardSchema | null>("schema", null);
   const [storedConfig, setConfig] = useSyncedState<BoardConfig>("config", EMPTY_CONFIG);
 
-  // synced state はファイルに永続化されるので、古いバージョンで保存された形が返ってくる。
-  // useSyncedState は初期値とマージしてくれないため、ここで今の形に揃える。
-  // （揃えないと autoSync などが undefined のままプロパティメニューに渡って落ちる）
+  // useSyncedState は永続化された値をそのまま返す（初期値とのマージはされない）
   const card = normalizeCard(storedCard);
   const config = normalizeConfig(storedConfig);
 
-  // figma.currentPage はレンダー中に読めないため、effect で pluginData を取り込む。
-  // Figma の useEffect には依存配列がなく毎レンダー実行されるため、
-  // 値が実際に変わった時だけ setState して無限ループ (setState→再レンダー→effect再実行) を避ける。
+  // currentPage はレンダー中に触れないので、pluginData の取り込みは effect で行う。
+  // useEffect に依存配列は無く毎レンダー走るため、差分があるときだけ setState する。
   useEffect(() => {
     const nextSchema = readSchema();
     if (JSON.stringify(nextSchema) !== JSON.stringify(schema)) setSchema(nextSchema);
@@ -349,27 +344,31 @@ function NotionCard() {
   };
 
   /**
-   * このカードから選択が外れたら同期する。
+   * 編集済みのカードから選択が外れたら同期する。
    *
-   * widget は「操作した本人のクライアントで、操作に反応したときだけ」動く。
-   * 選択を外す操作はカードへの操作ではないので、そのままでは何も実行されない。
-   * そこで未同期の変更を抱えている間だけ waitForTask で widget を生かしておき、
-   * selectionchange で自分が選択から外れた時点で同期を流す。
+   * widget は操作に反応したときしか動かないため、選択解除を待つ間は
+   * waitForTask で生かしておく必要がある。常駐を避けるため、待機するのは
+   * ローカル編集を抱えているカードだけ。
    *
-   * 生かしっぱなしにしないよう、条件は「ローカル編集がある」ときだけに絞っている。
-   * (pageId が無いだけの空カードまで対象にすると、全カードが常駐してしまう)
+   * card.error のときは待機しない。失敗を無限に再試行しないためで、
+   * touch() が error を消すので次の編集で再挑戦になる。
    */
   useEffect(() => {
-    // config は synced state 側のコピーだと 1 レンダー遅れることがあるので、
-    // effect の中では pluginData を直接読む（effect なら currentPage を触ってよい）
-    if (card.localEditedAt === 0 || busy || !isConfigured(readConfig())) return;
+    if (card.localEditedAt === 0 || busy || card.error || !isConfigured(readConfig())) return;
+
+    // 空白部分のクリックはテキスト確定と選択解除を同時に起こす。
+    // この effect が動く頃には selectionchange が終わっているので、待たずに同期する。
+    if (!figma.currentPage.selection.some((n) => n.id === widgetId)) {
+      waitForTask(runSync());
+      return;
+    }
 
     let finish: ((value: void | PromiseLike<void>) => void) | undefined;
 
     const onSelectionChange = () => {
       if (figma.currentPage.selection.some((n) => n.id === widgetId)) return;
       figma.off("selectionchange", onSelectionChange);
-      // resolve に Promise を渡すと waitForTask は同期の完了まで待ってくれる
+      // resolve に Promise を渡すと waitForTask が同期の完了まで待つ
       finish?.(runSync());
     };
 
@@ -380,10 +379,9 @@ function NotionCard() {
       })
     );
 
+    // 解決されない waitForTask が残ると widget が終了できない
     return () => {
       figma.off("selectionchange", onSelectionChange);
-      // 再レンダーのたびに待機し直すので、古い待機は必ず解いておく。
-      // 放置すると解決されない waitForTask が積み上がって widget が終了できなくなる。
       finish?.();
     };
   });
@@ -467,8 +465,8 @@ function NotionCard() {
 
   const configured = isConfigured(config);
   const unsynced = card.localEditedAt > 0 || !card.pageId;
-  /** 選択を外した時点で同期が走る状態か（上の useEffect の待機条件と揃えること） */
-  const armed = card.localEditedAt > 0 && !busy && configured;
+  /** 選択を外した時点で同期が走る状態か（上の useEffect の条件と揃えること） */
+  const armed = card.localEditedAt > 0 && !busy && !card.error && configured;
   const statusChip = chipColors(statusOptions.find((o) => o.name === card.status));
   // relation の project には Notion 側の色が無いので、その場合は default (グレー) になる
   const projectChip = chipColors(projectOptions.find((o) => o.name === card.project));

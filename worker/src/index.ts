@@ -70,8 +70,7 @@ export default {
       return json({ error: "Worker に USERS KV がバインドされていません" }, 500);
     }
 
-    // 固定値との一致比較ではなく、ハッシュを鍵にした登録簿の検索で認証する。
-    // 見つかったユーザーの Notion トークンで以降のリクエストを代理実行する。
+    // ハッシュを鍵に登録簿を引いて認証し、そのユーザーの Notion トークンで代理実行する
     const user = await lookupUser(env.USERS, readApiKey(request));
     if (!user) {
       return json(
