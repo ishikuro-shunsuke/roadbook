@@ -32,6 +32,8 @@ roadbook/
 │   └── scripts/
 │       └── user.mjs   API キーの発行・一覧・失効
 ├── widget/          FigJam ウィジェット
+│   ├── build.mjs    esbuild + manifest.json の生成
+│   ├── manifest.template.json
 │   └── src/
 │       ├── code.tsx   カードの描画とプロパティメニュー
 │       ├── sync.ts    双方向同期エンジン（3 者マージ）
@@ -115,16 +117,16 @@ npm run user:remove -- --api-key <キー>    # 失効
 
 ### 5. widget をビルドしてインポートする
 
+Worker URL は `widget/.env` に書きます。
+
 ```bash
 cd widget
+cp .env.example .env      # WORKER_URL を手順 3 の URL に書き換える
 npm install
 npm run build
 ```
 
-Worker URL は 2 箇所にあります。手順 3 の URL に**両方**書き換えてください。一致していないと通信が全て失敗します。
-
-- `widget/src/config.ts` の `WORKER_URL`
-- `widget/manifest.json` の `networkAccess.allowedDomains`
+ビルド時に `manifest.template.json` から `manifest.json` を生成し、同じ URL を `dist/code.js` にも埋め込みます。URL を書く場所は `.env` 1 箇所だけで、`.env` と生成された `manifest.json` は gitignore されています。
 
 Figma デスクトップアプリで FigJam ボードを開き、メニュー → Plugins → Development → **Import plugin from manifest…** から `widget/manifest.json` を選択します。リソースメニューの Widgets → Development にカードが出ます。
 
@@ -243,5 +245,10 @@ widget を書き換えたら `dist/code.js` をビルドし直し、FigJam 上�
 | --- | --- |
 | `CLOUDFLARE_API_TOKEN` | Cloudflare ダッシュボード → My Profile → API Tokens。**Edit Cloudflare Workers** テンプレートで作成 |
 | `CLOUDFLARE_ACCOUNT_ID` | `npx wrangler whoami` で表示される Account ID |
+| `WORKER_URL` | デプロイ先の URL |
 
-Notion トークンと API キーは KV にあり、デプロイでは触りません。
+`WORKER_URL` はデプロイに使うわけではなく、**ログで伏字にさせるため**に登録しています。`wrangler deploy` はデプロイ先 URL を標準出力に書き、public リポジトリの Actions ログは誰でも読めるためです。Actions は登録済みシークレットと一致する文字列をログから伏せます。
+
+CI 側の widget ビルドは `https://example.invalid` で行います。ビルドが通ることの確認が目的で、成果物は使わないためです。
+
+Notion トークンと Roadbook API キーは KV にあり、デプロイでは触りません。
