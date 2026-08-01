@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        package: [worker, widget]
+    defaults:
+      run:
+        working-directory: ${{ matrix.package }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: ${{ matrix.package }}/package-lock.json
+
+      - run: npm ci
+
+      - name: 型チェック
+        run: npm run typecheck
+
+      # shared/types.ts は worker と widget に手でコピーする運用なので、
+      # ずれたまま気づかない事故を CI で止める
+      - name: shared/types.ts との同期を確認
+        if: matrix.package == 'worker'
+        working-directory: .
+        run: diff shared/types.ts worker/src/types.ts && diff shared/types.ts widget/src/types.ts
+
+      - name: widget をビルド
+        if: matrix.package == 'widget'
+        run: npm run build
+
+      - name: worker をビルド（デプロイはしない）
+        if: matrix.package == 'worker'
+        run: npx wrangler deploy --dry-run

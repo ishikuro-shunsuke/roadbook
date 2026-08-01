@@ -1,29 +1,31 @@
 import {
   Notion,
   NotionError,
-  buildProperties,
+  PropertyBuilder,
   loadSchema,
   queryAllTasks,
   toTask,
   type PropertyNameHints,
 } from "./notion";
 import type { SyncOp, SyncRequest, SyncResponse } from "./types";
+import { canAccessDatabase, lookupUser, readApiKey } from "./users";
 
 export interface Env {
-  /** Notion インテグレーションのトークン (wrangler secret put NOTION_TOKEN) */
-  NOTION_TOKEN: string;
-  /** widget から送られる合言葉 (wrangler secret put WIDGET_SECRET) */
-  WIDGET_SECRET: string;
+  /**
+   * ユーザー登録簿。key = sha256(roadbook api key), value = UserRecord。
+   * Notion のトークンは Worker 共通の secret ではなく、ここに人ごとに入れる。
+   */
+  USERS: KVNamespace;
 }
 
 /**
  * Figma のサンドボックスは Origin: null で来るため、オリジンでの絞り込みはできない。
- * 代わりに X-Widget-Secret ヘッダで認証する。
+ * 代わりに Authorization: Bearer <Roadbook API キー> で認証する。
  */
 const CORS_HEADERS: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type, X-Widget-Secret",
+  "Access-Control-Allow-Headers": "Content-Type, Authorization",
   "Access-Control-Max-Age": "86400",
 };
 
@@ -33,22 +35,16 @@ const json = (body: unknown, status = 200) =>
     headers: { "Content-Type": "application/json; charset=utf-8", ...CORS_HEADERS },
   });
 
-/** 長さの違いは漏れるが、内容の一致判定は定数時間で行う */
-function safeEqual(a: string, b: string): boolean {
-  if (a.length !== b.length) return false;
-  let diff = 0;
-  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
-  return diff === 0;
-}
-
 function readHints(url: URL): PropertyNameHints {
   const hints: PropertyNameHints = {};
   const status = url.searchParams.get("status");
   const project = url.searchParams.get("project");
   const blockedBy = url.searchParams.get("blockedBy");
+  const dueDate = url.searchParams.get("dueDate");
   if (status) hints.status = status;
   if (project) hints.project = project;
   if (blockedBy) hints.blockedBy = blockedBy;
+  if (dueDate) hints.dueDate = dueDate;
   return hints;
 }
 
@@ -70,13 +66,17 @@ export default {
       return json({ ok: true });
     }
 
-    if (!env.NOTION_TOKEN || !env.WIDGET_SECRET) {
-      return json({ error: "Worker の secret (NOTION_TOKEN / WIDGET_SECRET) が未設定です" }, 500);
+    if (!env.USERS) {
+      return json({ error: "Worker に USERS KV がバインドされていません" }, 500);
     }
 
-    const presented = request.headers.get("X-Widget-Secret") ?? "";
-    if (!safeEqual(presented, env.WIDGET_SECRET)) {
-      return json({ error: "認証に失敗しました。widget 側の API キーを確認してください" }, 401);
+    // ハッシュを鍵に登録簿を引いて認証し、そのユーザーの Notion トークンで代理実行する
+    const user = await lookupUser(env.USERS, readApiKey(request));
+    if (!user) {
+      return json(
+        { error: "認証に失敗しました。Roadbook API キーを確認してください" },
+        401
+      );
     }
 
     const databaseId = url.searchParams.get("db");
@@ -84,7 +84,11 @@ export default {
       return json({ error: "クエリパラメータ db (database ID) が必要です" }, 400);
     }
 
-    const notion = new Notion(env.NOTION_TOKEN);
+    if (!canAccessDatabase(user, databaseId)) {
+      return json({ error: "この API キーではこの database にアクセスできません" }, 403);
+    }
+
+    const notion = new Notion(user.notionApiKey);
 
     try {
       if (url.pathname === "/schema" && request.method === "GET") {
@@ -106,6 +110,7 @@ export default {
         }
 
         const schema = await loadSchema(notion, databaseId, readHints(url));
+        const properties = new PropertyBuilder(notion, schema);
         const created: Record<string, string> = {};
         const failures: SyncResponse["failures"] = [];
 
@@ -120,10 +125,11 @@ export default {
               method: "POST",
               body: JSON.stringify({
                 parent: { type: "data_source_id", data_source_id: schema.dataSourceId },
-                properties: buildProperties(schema, {
+                properties: await properties.build({
                   title: op.title,
                   status: op.status,
                   project: op.project,
+                  dueDate: op.dueDate,
                   // 依存は 2 パス目で貼る（相互参照に対応するため）
                 }),
               }),
@@ -149,10 +155,11 @@ export default {
               await notion.request(`/pages/${op.pageId}`, {
                 method: "PATCH",
                 body: JSON.stringify({
-                  properties: buildProperties(schema, {
+                  properties: await properties.build({
                     ...(op.title !== undefined ? { title: op.title } : {}),
                     ...(op.status !== undefined ? { status: op.status } : {}),
                     ...(op.project !== undefined ? { project: op.project } : {}),
+                    ...(op.dueDate !== undefined ? { dueDate: op.dueDate } : {}),
                     ...(op.blockedBy !== undefined
                       ? { blockedBy: resolveLocalIds(op.blockedBy, created) }
                       : {}),

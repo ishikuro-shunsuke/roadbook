@@ -9,10 +9,13 @@ export interface CardSnapshot {
   title: string;
   status: string | null;
   project: string | null;
+  /** YYYY-MM-DD。Notion が時刻付きで返した場合もそのまま保持する */
+  dueDate: string | null;
   /** 前回同期時点の Notion 側の値 */
   syncedTitle: string | null;
   syncedStatus: string | null;
   syncedProject: string | null;
+  syncedDueDate: string | null;
   syncedBlockedBy: string[];
   lastEditedTime: string | null;
   localEditedAt: number;
@@ -26,9 +29,11 @@ export const DEFAULT_CARD: CardSnapshot = {
   title: "",
   status: null,
   project: null,
+  dueDate: null,
   syncedTitle: null,
   syncedStatus: null,
   syncedProject: null,
+  syncedDueDate: null,
   syncedBlockedBy: [],
   lastEditedTime: null,
   localEditedAt: 0,
@@ -44,10 +49,31 @@ export function findCardNodes(): WidgetNode[] {
     .filter((n): n is WidgetNode => n.widgetId === figma.widgetId);
 }
 
+/** 保存済みのカード状態を今の CardSnapshot の形に揃える */
+export function normalizeCard(raw: Partial<CardSnapshot> | null | undefined): CardSnapshot {
+  const c = { ...DEFAULT_CARD, ...(raw ?? {}) };
+  return {
+    pageId: c.pageId ?? null,
+    title: c.title ?? "",
+    status: c.status ?? null,
+    project: c.project ?? null,
+    dueDate: c.dueDate ?? null,
+    syncedTitle: c.syncedTitle ?? null,
+    syncedStatus: c.syncedStatus ?? null,
+    syncedProject: c.syncedProject ?? null,
+    syncedDueDate: c.syncedDueDate ?? null,
+    syncedBlockedBy: Array.isArray(c.syncedBlockedBy) ? c.syncedBlockedBy : [],
+    lastEditedTime: c.lastEditedTime ?? null,
+    localEditedAt: c.localEditedAt ?? 0,
+    lastSyncedAt: c.lastSyncedAt ?? 0,
+    url: c.url ?? "",
+    error: c.error ?? "",
+  };
+}
+
 export function readCard(node: WidgetNode): CardSnapshot {
   const state = (node.widgetSyncedState ?? {}) as Record<string, unknown>;
-  const card = state.card as Partial<CardSnapshot> | undefined;
-  return { ...DEFAULT_CARD, ...(card ?? {}) };
+  return normalizeCard(state.card as Partial<CardSnapshot> | undefined);
 }
 
 /**
@@ -105,20 +131,49 @@ export function createDependencyConnector(fromNode: SceneNode, toNode: SceneNode
 }
 
 /**
- * 既存カードと重ならない位置を探す。
- * 単純に右下方向へグリッド配置していく。
+ * 自分のカーソル位置（キャンバス座標）。
+ * マウスがキャンバス外にあるときは null が返るので、その場合はビューポート中央にする。
  */
-export function nextFreeSpot(existing: WidgetNode[], origin: { x: number; y: number }) {
-  const COL_W = 280;
-  const ROW_H = 160;
-  const occupied = new Set(existing.map((n) => `${Math.round(n.x / COL_W)},${Math.round(n.y / ROW_H)}`));
+export function cursorPoint(): { x: number; y: number } {
+  const me =
+    figma.activeUsers.find((u) => u.sessionId === figma.currentUser?.sessionId) ??
+    figma.activeUsers[0];
 
-  for (let row = 0; row < 200; row++) {
-    for (let col = 0; col < 8; col++) {
-      const x = origin.x + col * COL_W;
-      const y = origin.y + row * ROW_H;
-      if (!occupied.has(`${Math.round(x / COL_W)},${Math.round(y / ROW_H)}`)) return { x, y };
-    }
+  const p = me?.position;
+  if (p) return { x: p.x, y: p.y };
+
+  const center = figma.viewport.center;
+  return { x: center.x, y: center.y };
+}
+
+const GAP = 16;
+
+/**
+ * origin を左上とする位置を返す。既存カードと重なる場合だけ右・下へずらす。
+ * 位置が予測できるよう、移動は origin からの相対に限る。
+ */
+export function freeSpotNear(
+  existing: readonly WidgetNode[],
+  origin: { x: number; y: number },
+  size: { width: number; height: number }
+): { x: number; y: number } {
+  const overlaps = (x: number, y: number) =>
+    existing.some(
+      (n) =>
+        x < n.x + n.width + GAP &&
+        x + size.width + GAP > n.x &&
+        y < n.y + n.height + GAP &&
+        y + size.height + GAP > n.y
+    );
+
+  const COLS = 6;
+  const stepX = size.width + GAP;
+  const stepY = size.height + GAP;
+
+  for (let i = 0; i < COLS * 40; i++) {
+    const x = origin.x + (i % COLS) * stepX;
+    const y = origin.y + Math.floor(i / COLS) * stepY;
+    if (!overlaps(x, y)) return { x, y };
   }
-  return { x: origin.x, y: origin.y + existing.length * ROW_H };
+  return { x: origin.x, y: origin.y };
 }

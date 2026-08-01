@@ -28,18 +28,30 @@
   .ghost { background: #fff; border-color: #d9d9d5; color: #4a4a46; }
   .note { background: #faf9f7; border: 1px solid #ecebe7; border-radius: 6px; padding: 9px 11px; font-size: 10.5px; color: #6a6a66; margin-bottom: 16px; }
   .err { color: #b04a2e; font-size: 10.5px; min-height: 14px; margin-top: -6px; }
+
+  /* 画面はモードで出し分ける。manifest の ui は 1 ファイルしか指定できないため */
+  .screen { display: none; }
+  .screen.active { display: block; }
+
+  #results { list-style: none; margin: 10px 0 0; padding: 0; max-height: 330px; overflow-y: auto; }
+  #results li {
+    padding: 8px 10px; border: 1px solid #ecebe7; border-radius: 6px; margin-bottom: 6px;
+    cursor: pointer; background: #fff;
+  }
+  #results li:hover { border-color: #c96442; background: #fdf7f5; }
+  #results li.placed { opacity: .5; cursor: default; }
+  #results li:hover.placed { border-color: #ecebe7; background: #fff; }
+  #results .t { font-size: 11.5px; }
+  #results .m { font-size: 10px; color: #9a9a95; margin-top: 2px; }
+  #pickerState { font-size: 11px; color: #8a8a86; padding: 12px 0; }
 </style>
 
+<!-- ================= 設定 ================= -->
+<div class="screen" id="screen-settings">
 <h2>Notion 連携の設定</h2>
-<p class="hint">Worker URL と database ID はこのページに保存され、共同編集者にも共有されます。API キーはあなたの端末にのみ保存されます。</p>
+<p class="hint">database ID はこのページに保存され、共同編集者にも共有されます。API キーはあなたの端末にのみ保存されます。</p>
 
 <div class="note">API キーはファイルに保存されないため、<strong>共同編集者はそれぞれ自分で入力する必要があります</strong>。</div>
-
-<label>
-  <span>Worker URL</span>
-  <input id="workerUrl" placeholder="https://figjam-notion-kanban.xxx.workers.dev" />
-  <em>manifest.json の networkAccess.allowedDomains にも同じドメインを書くこと</em>
-</label>
 
 <label>
   <span>Notion database ID</span>
@@ -48,8 +60,9 @@
 </label>
 
 <label>
-  <span>API キー（合言葉）</span>
-  <input id="secret" type="password" placeholder="wrangler secret put WIDGET_SECRET で設定した値" />
+  <span>Roadbook API キー</span>
+  <input id="apiKey" type="password" placeholder="rbk_ で始まるキー" />
+  <em>このキーに紐づいた Notion トークンで Worker が代理アクセスします</em>
 </label>
 
 <details>
@@ -57,6 +70,7 @@
   <label><span>ステータス</span><input id="statusProp" placeholder="Status / ステータス" /></label>
   <label><span>プロジェクト</span><input id="projectProp" placeholder="Project / プロジェクト" /></label>
   <label><span>依存（自己リレーション）</span><input id="blockedByProp" placeholder="Blocked by" /></label>
+  <label><span>期限（date）</span><input id="dueDateProp" placeholder="Due date / 期限" /></label>
 </details>
 
 <p class="err" id="err"></p>
@@ -65,28 +79,119 @@
   <button class="ghost" id="cancel">キャンセル</button>
   <button class="primary" id="save">保存</button>
 </div>
+</div>
+
+<!-- ================= 既存タスクの読み込み ================= -->
+<div class="screen" id="screen-picker">
+<h2>Notion のタスクを読み込む</h2>
+<p class="hint">選んだレコードを新しいカードとしてボードに置きます。続けて何枚でも選べます。すでにボード上にあるものは選べません。</p>
+
+<input id="search" placeholder="タスク名で絞り込む" autocomplete="off" />
+<div id="pickerState">読み込み中…</div>
+<ul id="results"></ul>
+
+<div class="row">
+  <button class="ghost" id="pickerCancel">閉じる</button>
+</div>
+</div>
 
 <script>
-  const fields = ["workerUrl", "databaseId", "statusProp", "projectProp", "blockedByProp"];
+  const fields = ["databaseId", "statusProp", "projectProp", "blockedByProp", "dueDateProp"];
   const $ = (id) => document.getElementById(id);
+
+  let tasks = [];
+  let placed = new Set();
+
+  function show(mode) {
+    $("screen-settings").classList.toggle("active", mode === "settings");
+    $("screen-picker").classList.toggle("active", mode === "picker");
+  }
+
+  function renderResults() {
+    const q = $("search").value.trim().toLowerCase();
+    const shown = q ? tasks.filter((t) => (t.title || "").toLowerCase().includes(q)) : tasks;
+
+    $("results").innerHTML = "";
+    if (shown.length === 0) {
+      $("pickerState").textContent = tasks.length === 0 ? "タスクがありません" : "一致するタスクがありません";
+      return;
+    }
+    $("pickerState").textContent = `${shown.length} 件`;
+
+    for (const t of shown) {
+      const li = document.createElement("li");
+      const isPlaced = placed.has(t.pageId);
+      if (isPlaced) li.className = "placed";
+
+      const title = document.createElement("div");
+      title.className = "t";
+      title.textContent = t.title || "(無題)";
+      li.appendChild(title);
+
+      const meta = [t.status, t.project, t.dueDate ? t.dueDate.slice(0, 10) : null]
+        .filter(Boolean)
+        .join(" · ");
+      if (meta || isPlaced) {
+        const m = document.createElement("div");
+        m.className = "m";
+        m.textContent = isPlaced ? (meta ? meta + " · 配置済み" : "配置済み") : meta;
+        li.appendChild(m);
+      }
+
+      if (!isPlaced) {
+        li.onclick = () => parent.postMessage({ pluginMessage: { type: "pick", pageId: t.pageId } }, "*");
+      }
+      $("results").appendChild(li);
+    }
+  }
 
   onmessage = (event) => {
     const msg = event.data.pluginMessage;
-    if (!msg || msg.type !== "init") return;
-    for (const f of fields) $(f).value = msg.config?.[f] ?? "";
-    $("secret").value = msg.secret ?? "";
+    if (!msg) return;
+
+    if (msg.type === "init") {
+      show("settings");
+      for (const f of fields) $(f).value = msg.config?.[f] ?? "";
+      $("apiKey").value = msg.apiKey ?? "";
+      return;
+    }
+
+    if (msg.type === "picker-init") {
+      show("picker");
+      $("pickerState").textContent = "読み込み中…";
+      $("results").innerHTML = "";
+      $("search").value = "";
+      $("search").focus();
+      return;
+    }
+
+    if (msg.type === "picker-tasks") {
+      tasks = msg.tasks ?? [];
+      placed = new Set(msg.placed ?? []);
+      renderResults();
+      return;
+    }
+
+    if (msg.type === "picker-placed") {
+      placed = new Set(msg.placed ?? []);
+      renderResults();
+      return;
+    }
+
+    if (msg.type === "picker-error") {
+      $("pickerState").textContent = msg.message;
+      return;
+    }
   };
 
+  $("search").oninput = renderResults;
+  $("pickerCancel").onclick = () => parent.postMessage({ pluginMessage: { type: "cancel" } }, "*");
   $("cancel").onclick = () => parent.postMessage({ pluginMessage: { type: "cancel" } }, "*");
 
   $("save").onclick = () => {
     const config = {};
     for (const f of fields) config[f] = $(f).value.trim();
 
-    if (!/^https:\/\//.test(config.workerUrl)) {
-      $("err").textContent = "Worker URL は https:// で始まる必要があります";
-      return;
-    }
     const id = config.databaseId.replace(/-/g, "");
     if (!/^[0-9a-f]{32}$/i.test(id)) {
       $("err").textContent = "database ID は 32 桁の16進文字列です。URL から正しく取れているか確認してください";
@@ -94,9 +199,15 @@
     }
     config.databaseId = id;
 
-    parent.postMessage(
-      { pluginMessage: { type: "save", config, secret: $("secret").value } },
-      "*"
-    );
+    const apiKey = $("apiKey").value.trim();
+    if (apiKey && !apiKey.startsWith("rbk_")) {
+      $("err").textContent =
+        apiKey.startsWith("ntn_")
+          ? "それは Notion のトークンです。Roadbook API キー (rbk_ で始まる) を入力してください"
+          : "Roadbook API キーは rbk_ で始まります";
+      return;
+    }
+
+    parent.postMessage({ pluginMessage: { type: "save", config, apiKey } }, "*");
   };
 </script>

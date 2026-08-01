@@ -1,15 +1,18 @@
 {
-  "name": "figjam-notion-kanban-worker",
+  "name": "roadbook-worker",
   "version": "1.0.0",
   "private": true,
   "scripts": {
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "user:add": "node scripts/user.mjs add",
+    "user:list": "node scripts/user.mjs list",
+    "user:remove": "node scripts/user.mjs remove"
   },
   "devDependencies": {
-    "@cloudflare/workers-types": "^4.20250109.0",
+    "@cloudflare/workers-types": "^5.20260730.1",
     "typescript": "^5.7.3",
-    "wrangler": "^3.101.0"
+    "wrangler": "^4.118.0"
   }
 }

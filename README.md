@@ -1,11 +1,11 @@
-# FigJam × Notion To Do
+# Roadbook
 
 FigJam のカード 1 枚が Notion データベースの 1 レコードに対応する双方向同期ウィジェット。
 
-- カードを追加すると Notion にレコードが作られる
-- チェックボックスとドロップダウンでステータス／プロジェクトを変更でき、Notion に反映される
+- カードを書くと Notion にレコードが作られ、編集は Notion に反映される
 - **カード同士をコネクタ（矢印）で繋ぐと、Notion の自己リレーション（Blocked by）になる**
 - Notion 側で追加・編集したレコードは、同期時に FigJam 上へカードとして生えてくる
+- 期限が迫ったカードは色が変わる
 
 矢印 `A ──▶ B` は「B は A に依存している（B が A に blocked されている）」と解釈します。
 
@@ -19,24 +19,48 @@ FigJam widget  ──▶  Cloudflare Worker  ──▶  Notion API
 
 Worker を挟む理由は 2 つあります。
 
-1. **CORS。** Figma のサンドボックスは `Origin: null` で通信するため、Notion API を直接叩くと必ず弾かれます。Notion API はブラウザからの直接呼び出しをサポートしていません。
-2. **トークンの秘匿。** Notion のインテグレーショントークンを widget 側に埋めると、ファイルを開ける人が誰でも読み出せてしまいます。Worker に置けば外に出ません。
+1. **CORS。** Figma のサンドボックスは `Origin: null` で通信するため、Notion API を直接叩くと必ず弾かれます。Notion API はブラウザからの直接呼び出しをサポートしていません。認証情報の持ち方に関係なく避けられない制約です。
+2. **トークンの秘匿。** Notion のインテグレーショントークンを widget 側に埋めると、ファイルを開ける人が誰でも読み出せてしまいます。
 
 ```
-figjam-notion-kanban/
+roadbook/
 ├── worker/          Cloudflare Worker（Notion プロキシ）
-│   └── src/
-│       ├── index.ts   ルーティング・認証・CORS
-│       └── notion.ts  Notion クライアント／スキーマ検出／型変換
+│   ├── src/
+│   │   ├── index.ts   ルーティング・認証・CORS
+│   │   ├── users.ts   ユーザー登録簿（KV ルックアップ）
+│   │   └── notion.ts  Notion クライアント／スキーマ検出／型変換
+│   └── scripts/
+│       └── user.mjs   API キーの発行・一覧・失効
 ├── widget/          FigJam ウィジェット
 │   └── src/
 │       ├── code.tsx   カードの描画とプロパティメニュー
 │       ├── sync.ts    双方向同期エンジン（3 者マージ）
-│       ├── canvas.ts  ノード走査・コネクタ・cloneWidget
+│       ├── canvas.ts  ノード走査・コネクタ・配置
 │       ├── api.ts     Worker クライアント
-│       └── config.ts  設定の保存先
+│       └── config.ts  Worker URL と設定の保存先
 └── shared/types.ts  Worker と widget で共有する型
 ```
+
+`shared/types.ts` は `worker/src/types.ts` と `widget/src/types.ts` に手でコピーする運用です。ずれていたら CI が落ちます。
+
+## 認証
+
+widget が持つのは **Roadbook API キー** だけで、Notion のトークンは持ちません。
+
+```
+widget ──[Authorization: Bearer rbk_...]──▶ Worker ──[Notion トークン]──▶ Notion API
+                                              │
+                                        USERS (KV)
+                            sha256(API キー) → { notionApiKey, ... }
+```
+
+Worker は受け取った API キーを SHA-256 でハッシュして KV を引き、見つかったユーザーの Notion トークンで代理アクセスします。KV に入るのはハッシュなので、KV の中身が漏れても API キー自体は復元できません。
+
+この間接参照によって、
+
+- API キーが漏れても KV から 1 件消すだけで失効できる（Notion 側のトークン再発行は不要で、他のユーザーは無傷）
+- ユーザーごとに `allowedDatabaseIds` で触れる database を絞れる
+- Worker が誰でも使える公開プロキシにならない
 
 ---
 
@@ -44,7 +68,7 @@ figjam-notion-kanban/
 
 ### 1. Notion データベースを用意する
 
-以下のプロパティを持つデータベースを作ります。名前は自動検出されるので、下記のいずれかにしておくと設定不要です。
+以下のプロパティを持つデータベースを作ります。名前は自動検出されるので、下記のいずれかにしておくと設定不要です。タスク名以外はすべて任意で、見つからないプロパティは単に扱われません。
 
 | 用途 | 型 | 名前の例 |
 | --- | --- | --- |
@@ -52,6 +76,7 @@ figjam-notion-kanban/
 | ステータス | Status または Select | `Status` / `ステータス` / `状態` |
 | プロジェクト | Select または Relation | `Project` / `プロジェクト` |
 | 依存 | **同じ DB を指す Relation** | `Blocked by` / `依存` |
+| 期限 | Date | `Due date` / `期限` / `締切` |
 
 依存プロパティは「自分自身の DB を参照する Relation」にしてください。自己リレーションであることを手がかりに自動検出しています。
 
@@ -67,14 +92,28 @@ figjam-notion-kanban/
 cd worker
 npm install
 npx wrangler login
-npx wrangler secret put NOTION_TOKEN     # 手順 2 のトークン
-npx wrangler secret put WIDGET_SECRET    # 好きな長いランダム文字列
+npx wrangler kv namespace create USERS   # 表示された id を wrangler.jsonc に書く
 npx wrangler deploy
 ```
 
-デプロイ後に表示される `https://figjam-notion-kanban.<subdomain>.workers.dev` を控えます。
+デプロイ後に表示される `https://roadbook.<subdomain>.workers.dev` を控えます。
 
-### 4. widget をビルドしてインポートする
+### 4. ユーザーを登録して API キーを発行する
+
+```bash
+npm run user:add -- --label shunsuke --notion-key ntn_xxxxx
+```
+
+`rbk_` で始まる API キーが一度だけ表示されるので控えます。KV にはハッシュしか保存されないため、**控え損ねたら再発行するしかありません**。
+
+`--db <database id>` を付けると、そのユーザーが触れる database を限定できます（複数指定可、省略すると制限なし）。
+
+```bash
+npm run user:list                          # 登録済みユーザーの一覧
+npm run user:remove -- --api-key <キー>    # 失効
+```
+
+### 5. widget をビルドしてインポートする
 
 ```bash
 cd widget
@@ -82,23 +121,21 @@ npm install
 npm run build
 ```
 
-`widget/manifest.json` の `networkAccess.allowedDomains` を、手順 3 の URL に書き換えます。**ここが一致していないと通信が全て失敗します。**
+Worker URL は 2 箇所にあります。手順 3 の URL に**両方**書き換えてください。一致していないと通信が全て失敗します。
 
-```json
-"allowedDomains": ["https://figjam-notion-kanban.<subdomain>.workers.dev"]
-```
+- `widget/src/config.ts` の `WORKER_URL`
+- `widget/manifest.json` の `networkAccess.allowedDomains`
 
-FigJam デスクトップアプリで、メニュー → Plugins → Development → **Import widget from manifest…** から `widget/manifest.json` を選択。リソースメニューの Widgets → Development にカードが出ます。
+Figma デスクトップアプリで FigJam ボードを開き、メニュー → Plugins → Development → **Import plugin from manifest…** から `widget/manifest.json` を選択します。リソースメニューの Widgets → Development にカードが出ます。
 
-### 5. 設定を入れる
+### 6. 設定を入れる
 
 カードを配置し、右クリック（プロパティメニュー）→ **設定** から入力します。
 
-- Worker URL
 - Notion database ID（DB の URL の `?` より手前、32 桁の 16 進文字列）
-- API キー = 手順 3 の `WIDGET_SECRET`
+- Roadbook API キー = 手順 4 で発行したもの
 
-Worker URL と database ID は FigJam ページに保存され共同編集者にも共有されますが、**API キーは各自の端末にのみ保存されます**（`figma.clientStorage`）。ファイルを共有しても合言葉は漏れませんが、その代わり共同編集者はそれぞれ自分で入力する必要があります。
+database ID は FigJam ページに保存され共同編集者にも共有されますが、**API キーは各自の端末にのみ保存されます**（`figma.clientStorage`）。ファイルを共有しても API キーは漏れませんが、共同編集者はそれぞれ自分のキーを入力する必要があります（`npm run user:add` で人数分発行してください）。
 
 ---
 
@@ -110,26 +147,50 @@ Worker URL と database ID は FigJam ページに保存され共同編集者に
 | --- | --- |
 | ステータス | ドロップダウン。選択肢は Notion のスキーマから取得 |
 | プロジェクト | ドロップダウン |
-| Notion と同期 | ページ上の全カードを双方向同期する |
-| カードを追加 | 空のカードを複製して配置 |
+| カードを追加 | 空のカードをカーソル位置に配置 |
+| 既存のタスクを読み込む | Notion のレコードを検索して新しいカードとして配置 |
 | Notion で開く | 対応するページをブラウザで開く |
 | 設定 | 接続設定 |
 
-カード上のチェックボックスは、ステータスを完了系の選択肢（`Done` / `完了` / `済` などにマッチするもの、無ければ最後の選択肢）とそれ以外でトグルします。
-
 依存関係は FigJam のコネクタツール（`C` キー）でカード同士を繋ぐだけです。同期すると Notion のリレーションになります。
+
+チップの背景色は Notion 側の選択肢の色をそのまま使います。プロジェクトが Relation の場合は Notion に色の概念が無いためグレーになります。
+
+### 完了の判定
+
+カード上のチェックボックスは、ステータスを完了系の選択肢とそれ以外でトグルします。完了系かどうかは名前で判定し（`Done` / `Complete` / `完了` / `済` / `クローズ` などにマッチ）、`未完了` や `Not done` のような打ち消し表現は完了とみなしません。完了系の選択肢が無ければ最後の選択肢を使います。
+
+### 期限
+
+Notion 側に date プロパティがある場合、カードに期限の入力欄が出ます。`2026-08-15` のほか `8/15`（今年）でも入力でき、内部では `YYYY-MM-DD` に正規化されます。空にすると期限を消します。
+
+| 期限 | カードの色 |
+| --- | --- |
+| 明日 | 黄 |
+| 当日・超過 | 赤 |
+| それ以外 | 白 |
+
+完了系のカードには色を付けません。消化済みのタスクでボードが赤くなり続けるのを避けるためです。
+
+### 既存タスクの読み込み
+
+**既存のタスクを読み込む** から、Notion のレコードを検索して新しいカードとして配置できます。選んでも一覧は閉じないので続けて何枚でも置けます。すでにボード上にあるレコードは、同じページを 2 枚のカードが指さないよう選択できません。
 
 ---
 
 ## 同期の挙動
 
-**自動同期はしません。** ウィジェットはファイルを開いている人がいる間しか動かず、常駐プロセスを持てないためです。プロパティメニューの「Notion と同期」を押したときにだけ通信します。
+同期は、**編集したカードの選択を外したときに自動で走ります。** タスク名・期限・ステータス・プロジェクト・チェックボックスのどれを触っても、そのカードから選択が外れた時点でまとめて 1 回だけ同期します。編集していないカードを選んで外しても何も起きません。
 
-同期は 2 往復で動きます。
+**定期的なポーリングはしません。** ウィジェットは「ユーザー操作に反応したときだけ、操作した本人のクライアントで」動く仕様で、タイマーを持てないためです。裏を返すと、共同編集者の人数だけ同期が多重に走ることもありません。Notion 側の変更を取り込むには、どこかのカードを編集して選択を外してください。
 
-1. Notion の現在の状態を取得
-2. 前回同期時のスナップショットを基準に 3 者マージし、解決した差分を push
-3. push 後の最新状態をカードに書き戻し、Notion にしかないレコードを `cloneWidget` で配置、リレーションに対応するコネクタを `createConnector` で描画
+選択解除はカードへの操作ではないため、そのままでは widget が動きません。未同期の変更を抱えている間だけ `waitForTask` で widget を生かし、`selectionchange` を待って同期しています（`widget/src/code.tsx` の `useEffect`）。
+
+処理は 2 往復です。
+
+1. Notion の現在の状態を取得する
+2. 前回同期時のスナップショットを基準に 3 者マージし、解決した差分を push する
+3. push 後の最新状態をカードに書き戻し、Notion にしかないレコードを `cloneWidget` で配置、リレーションに対応するコネクタを `createConnector` で描画する
 
 ### 競合解決
 
@@ -140,6 +201,10 @@ Worker URL と database ID は FigJam ページに保存され共同編集者に
 
 Notion の `last_edited_time` は分単位に丸められることがあるため、**同一分内の編集は Figma 側が優先されます**（目の前で操作した結果が消える方が驚きが大きいため）。挙動を変えたい場合は `widget/src/sync.ts` の `resolve()` を調整してください。
 
+### プロパティ値の照合
+
+ステータスとプロジェクトは、Notion へ送る前に必ずそのリクエストで読み直したスキーマと照合します。照合できない値は例外にして、その op だけ失敗させます。未検証の名前をそのまま送ると、select は Notion 側に新しい選択肢が作られ、relation は空配列として既存の紐付けを消してしまうためです。
+
 ---
 
 ## 制約と既知の限界
@@ -148,7 +213,7 @@ Notion の `last_edited_time` は分単位に丸められることがあるた�
 - **1 回の同期で送れる変更は 30 件まで。** Cloudflare Workers の subrequest 上限（無料プランで 1 リクエストあたり 50）に収めるための制限です。`worker/src/index.ts` の `MAX_OPS_PER_SYNC` で調整できます
 - Notion API のレート制限（平均 3 req/秒）に合わせて Worker 側で直列化・ペーシングしています。カードが多いと同期に時間がかかります
 - 複数データソースを持つ DB は先頭のデータソースのみを扱います
-- プロジェクトが Relation の場合、選択肢は参照先の先頭 200 件までを取得します
+- プロジェクトが Relation の場合、ドロップダウンに出る選択肢は参照先の先頭 200 件までです。それを超える相手への書き込みは、名前で引き直して解決します
 
 ### Notion API のバージョンについて
 
@@ -164,3 +229,19 @@ cd worker && npm run dev      # wrangler dev
 ```
 
 型チェックは両方のディレクトリで `npm run typecheck`。
+
+widget を書き換えたら `dist/code.js` をビルドし直し、FigJam 上でカードを選択するとホットリロードされます。反映されないときは右クリック → Widgets → Re-render widget。`manifest.json` 自体を変えた場合は manifest から再インポートが必要です。
+
+### CI
+
+- **ci.yml** — worker / widget の型チェック、`shared/types.ts` のコピー同期の確認、widget のビルド、worker の `--dry-run`
+- **deploy.yml** — `main` への push で worker をデプロイ（`worker/` か `shared/` に変更があったときだけ）
+
+デプロイにはリポジトリシークレットが要ります。
+
+| シークレット | 取得元 |
+| --- | --- |
+| `CLOUDFLARE_API_TOKEN` | Cloudflare ダッシュボード → My Profile → API Tokens。**Edit Cloudflare Workers** テンプレートで作成 |
+| `CLOUDFLARE_ACCOUNT_ID` | `npx wrangler whoami` で表示される Account ID |
+
+Notion トークンと API キーは KV にあり、デプロイでは触りません。

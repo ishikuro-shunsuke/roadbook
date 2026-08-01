@@ -1,0 +1,41 @@
+{
+  "name": "roadbook",
+  "image": "mcr.microsoft.com/devcontainers/javascript-node:22-bookworm",
+  "features": {
+    "ghcr.io/devcontainers/features/github-cli:1": {},
+    "ghcr.io/anthropics/devcontainer-features/claude-code:1.0": {}
+  },
+  "remoteUser": "node",
+  "workspaceFolder": "/workspaces/${localWorkspaceFolderBasename}",
+  "forwardPorts": [8787, 8976],
+  "portsAttributes": {
+    "8787": {
+      "label": "wrangler dev",
+      "onAutoForward": "notify"
+    },
+    "8976": {
+      "label": "wrangler login OAuth",
+      "onAutoForward": "silent"
+    }
+  },
+  "runArgs": ["--name", "roadbook"],
+  "mounts": [
+    "source=${localEnv:HOME}/.config/gh,target=/home/node/.config/gh,type=bind,consistency=cached",
+    "source=${localEnv:HOME}/.config/.wrangler,target=/home/node/.config/.wrangler,type=bind,consistency=cached"
+  ],
+  "containerEnv": {
+    "EDITOR": "code",
+    "GIT_EDITOR": "code --wait"
+  },
+  "postCreateCommand": "bash .devcontainer/post-create.sh",
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "anthropic.claude-code"
+      ],
+      "settings": {
+        "terminal.integrated.defaultProfile.linux": "bash"
+      }
+    }
+  }
+}

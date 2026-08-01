@@ -1,4 +1,4 @@
-import type { BoardConfig } from "./config";
+import { WORKER_URL, type BoardConfig } from "./config";
 import type { BoardSchema, SyncOp, SyncResponse } from "./types";
 
 /**
@@ -7,21 +7,22 @@ import type { BoardSchema, SyncOp, SyncResponse } from "./types";
  * fetch は figma 独自の FetchOptions / FetchResponse を使う。
  */
 function endpoint(config: BoardConfig, path: string): string {
-  const base = config.workerUrl.replace(/\/+$/, "");
+  const base = WORKER_URL.replace(/\/+$/, "");
   const params: string[] = [`db=${encodeURIComponent(config.databaseId)}`];
   if (config.statusProp) params.push(`status=${encodeURIComponent(config.statusProp)}`);
   if (config.projectProp) params.push(`project=${encodeURIComponent(config.projectProp)}`);
   if (config.blockedByProp) params.push(`blockedBy=${encodeURIComponent(config.blockedByProp)}`);
+  if (config.dueDateProp) params.push(`dueDate=${encodeURIComponent(config.dueDateProp)}`);
   return `${base}${path}?${params.join("&")}`;
 }
 
 async function call<T>(
   config: BoardConfig,
-  secret: string,
+  apiKey: string,
   path: string,
   init: FetchOptions = {}
 ): Promise<T> {
-  if (!secret) {
+  if (!apiKey) {
     throw new Error("API キーが未設定です。プロパティメニューの「設定」から入力してください");
   }
 
@@ -31,14 +32,14 @@ async function call<T>(
       ...init,
       headers: {
         "Content-Type": "application/json",
-        "X-Widget-Secret": secret,
+        Authorization: `Bearer ${apiKey}`,
         ...(init.headers ?? {}),
       },
     });
   } catch (e) {
     // manifest の networkAccess.allowedDomains に Worker のドメインが無いと必ずここに落ちる
     throw new Error(
-      `Worker に接続できません (${config.workerUrl})。URL と manifest.json の networkAccess.allowedDomains を確認してください`
+      `Worker に接続できません (${WORKER_URL})。manifest.json の networkAccess.allowedDomains を確認してください`
     );
   }
 
@@ -56,16 +57,16 @@ async function call<T>(
   return body as T;
 }
 
-export function fetchSchema(config: BoardConfig, secret: string): Promise<BoardSchema> {
-  return call<BoardSchema>(config, secret, "/schema");
+export function fetchSchema(config: BoardConfig, apiKey: string): Promise<BoardSchema> {
+  return call<BoardSchema>(config, apiKey, "/schema");
 }
 
 export function postSync(
   config: BoardConfig,
-  secret: string,
+  apiKey: string,
   ops: SyncOp[]
 ): Promise<SyncResponse> {
-  return call<SyncResponse>(config, secret, "/sync", {
+  return call<SyncResponse>(config, apiKey, "/sync", {
     method: "POST",
     body: JSON.stringify({ ops }),
   });
