@@ -1,0 +1,18 @@
+{
+  "name": "Notion Kanban Card",
+  "id": "1500000000000000001",
+  "api": "1.0.0",
+  "widgetApi": "1.0.0",
+  "editorType": [
+    "figjam"
+  ],
+  "containsWidget": true,
+  "main": "dist/code.js",
+  "ui": "src/ui.html",
+  "networkAccess": {
+    "allowedDomains": [
+      "https://figjam-notion-kanban.YOUR-SUBDOMAIN.workers.dev"
+    ],
+    "reasoning": "Notion と同期するための自前プロキシ (Cloudflare Worker) にのみ接続します"
+  }
+}

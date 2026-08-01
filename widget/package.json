@@ -1,0 +1,16 @@
+{
+  "name": "figjam-notion-kanban-widget",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "build": "node build.mjs",
+    "watch": "node build.mjs --watch",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@figma/plugin-typings": "^1.109.0",
+    "@figma/widget-typings": "^1.11.0",
+    "esbuild": "^0.24.2",
+    "typescript": "^5.7.3"
+  }
+}

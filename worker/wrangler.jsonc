@@ -1,0 +1,10 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "figjam-notion-kanban",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-01-15",
+  "observability": { "enabled": true }
+  // NOTION_TOKEN と WIDGET_SECRET は secret として登録する:
+  //   npx wrangler secret put NOTION_TOKEN
+  //   npx wrangler secret put WIDGET_SECRET
+}
